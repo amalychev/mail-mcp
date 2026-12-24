@@ -14,6 +14,10 @@ function escape(text: string): string {
   return text.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
 }
 
+/**
+ * The email_off comments are for Cloudflare: it would replace any address on the
+ * page with a placeholder that only a script can undo, and the policy allows none.
+ */
 function layout(title: string, nonce: string, body: string): string {
   return `<!doctype html>
 <html lang="en">
@@ -47,7 +51,9 @@ function layout(title: string, nonce: string, body: string): string {
 </style>
 </head>
 <body><main>
+<!--email_off-->
 ${body}
+<!--/email_off-->
 </main></body>
 </html>
 `;
