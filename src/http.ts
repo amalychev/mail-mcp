@@ -4,9 +4,15 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { ConfigError, resolveConfig, type Config } from "./config.js";
+import { header, publicOrigin, readRaw, sendJson } from "./http-util.js";
+import { MailClient } from "./mail-client.js";
+import { OAuthServer, oauthOptionsFromEnv, type OAuthOptions } from "./oauth.js";
+import { isOwnToken, type MailCredentials } from "./oauth-store.js";
 import { buildServer } from "./server.js";
 
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
+/** Someone is watching the sign-in page load, so give up sooner than a tool call would. */
+const SIGN_IN_TIMEOUT_MS = 20_000;
 
 /**
  * Hostnames that must never be reachable from a hosted deployment (SSRF guard).
@@ -44,6 +50,8 @@ export interface HttpOptions {
   allowedHosts: string[];
   /** Fallbacks used when a request omits the corresponding header. */
   defaults: Record<string, string | undefined>;
+  /** Sign-in for clients that cannot send headers. Off unless an encryption key is set. */
+  oauth?: OAuthOptions;
 }
 
 export function httpOptionsFromEnv(env: NodeJS.ProcessEnv = process.env): HttpOptions {
@@ -78,12 +86,8 @@ export function httpOptionsFromEnv(env: NodeJS.ProcessEnv = process.env): HttpOp
       maxAttachmentBytes: env.MAIL_MAX_ATTACHMENT_BYTES,
       maxBodyChars: env.MAIL_MAX_BODY_CHARS,
     },
+    oauth: oauthOptionsFromEnv(env),
   };
-}
-
-function header(req: IncomingMessage, name: string): string | undefined {
-  const value = req.headers[name];
-  return Array.isArray(value) ? value[0] : value;
 }
 
 /**
@@ -144,9 +148,58 @@ export function configFromRequest(req: IncomingMessage, options: HttpOptions): C
     allowLocalFiles: "false",
   });
 
+  assertHostsAllowed(config, options);
+  return config;
+}
+
+/**
+ * The same config from what the sign-in page stored. The deployment's own
+ * guard rails still apply, and a header may switch writing off but never on.
+ */
+export function configFromCredentials(
+  credentials: MailCredentials,
+  options: HttpOptions,
+  req?: IncomingMessage,
+): Config {
+  const { defaults } = options;
+  const readOnly = [defaults.readOnly, req && configHeader(req, "x-mail-read-only")].some(
+    (value) => value?.trim().toLowerCase() === "true",
+  );
+  const config = resolveConfig({
+    provider: defaults.provider,
+    user: credentials.user,
+    password: credentials.password,
+    imapHost: credentials.imapHost ?? defaults.imapHost,
+    imapPort: credentials.imapPort ?? defaults.imapPort,
+    imapSecure: defaults.imapSecure,
+    smtpHost: credentials.smtpHost ?? defaults.smtpHost,
+    smtpPort: credentials.smtpPort ?? defaults.smtpPort,
+    smtpSecure: defaults.smtpSecure,
+    defaultFolder: defaults.defaultFolder,
+    allowedFolders: defaults.allowedFolders,
+    allowedRecipients: defaults.allowedRecipients,
+    readOnly: String(credentials.readOnly || readOnly),
+    appendToSent: defaults.appendToSent,
+    rejectUnauthorized: defaults.rejectUnauthorized,
+    timeoutMs: defaults.timeoutMs,
+    maxAttachmentBytes: defaults.maxAttachmentBytes,
+    maxBodyChars: defaults.maxBodyChars,
+    allowLocalFiles: "false",
+  });
+  assertHostsAllowed(config, options);
+  return config;
+}
+
+/** Bearer token issued by the sign-in page, unless the request names a mailbox in its headers. */
+function oauthToken(req: IncomingMessage): string | undefined {
+  if (configHeader(req, "x-mail-user") || configHeader(req, "x-mail-password")) return undefined;
+  const token = /^Bearer\s+(\S+)\s*$/i.exec(header(req, "authorization") ?? "")?.[1];
+  return token && isOwnToken(token) ? token : undefined;
+}
+
+function assertHostsAllowed(config: Config, options: HttpOptions): void {
   assertHostAllowed(config.imap.host, options);
   if (config.smtp) assertHostAllowed(config.smtp.host, options);
-  return config;
 }
 
 function assertHostAllowed(host: string, options: HttpOptions): void {
@@ -182,27 +235,8 @@ async function landingModified(landingPath: string): Promise<string> {
   }
 }
 
-/**
- * Public origin of this deployment, as seen by the visitor. Taken from the
- * request rather than configuration so that a self-hosted copy advertises its
- * own address in robots.txt and sitemap.xml instead of the reference one.
- */
-function publicOrigin(req: IncomingMessage): string {
-  const forwarded = header(req, "x-forwarded-proto")?.split(",")[0].trim();
-  const host = header(req, "x-forwarded-host") ?? header(req, "host") ?? "localhost";
-  const protocol = forwarded ?? (host.startsWith("localhost") || host.startsWith("127.") ? "http" : "https");
-  return `${protocol}://${host}`;
-}
-
 async function readBody(req: IncomingMessage): Promise<unknown> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of req) {
-    size += (chunk as Buffer).length;
-    if (size > MAX_BODY_BYTES) throw new Error("Request body too large");
-    chunks.push(chunk as Buffer);
-  }
-  const raw = Buffer.concat(chunks).toString("utf8");
+  const raw = await readRaw(req, MAX_BODY_BYTES);
   if (!raw) return undefined;
   return JSON.parse(raw);
 }
@@ -222,15 +256,6 @@ function sendText(
     "X-Content-Type-Options": "nosniff",
   });
   res.end(req.method === "HEAD" ? undefined : payload);
-}
-
-function sendJson(res: ServerResponse, status: number, body: unknown): void {
-  const payload = JSON.stringify(body);
-  res.writeHead(status, {
-    "Content-Type": "application/json",
-    "Content-Length": Buffer.byteLength(payload),
-  });
-  res.end(payload);
 }
 
 /** JSON-RPC shaped error so MCP clients surface the reason instead of "connection failed". */
@@ -253,20 +278,33 @@ function applyCors(req: IncomingMessage, res: ServerResponse): void {
       "X-Mail-From-Name, X-Mail-Default-Folder, X-Mail-Allowed-Folders, X-Mail-Allowed-Recipients, " +
       "X-Mail-Read-Only, X-Mail-Append-To-Sent, X-Mail-Auth-Type",
   );
-  res.setHeader("Access-Control-Expose-Headers", "Mcp-Session-Id");
+  res.setHeader("Access-Control-Expose-Headers", "Mcp-Session-Id, WWW-Authenticate");
   res.setHeader("Access-Control-Max-Age", "86400");
 }
 
 /**
  * Starts the hosted endpoint: the landing page on `/` and a stateless MCP
- * endpoint on `/mcp`, where every request carries its own mailbox credentials.
+ * endpoint on `/mcp`, where every request carries its own mailbox credentials
+ * or a token from the OAuth sign-in that stands for them.
  */
 export function startHttpServer(
   options: HttpOptions,
   log: (message: string) => void,
 ): ReturnType<typeof createServer> {
+  const oauth =
+    options.oauth &&
+    new OAuthServer(
+      options.oauth,
+      async (credentials) => {
+        const config = configFromCredentials(credentials, options);
+        const timeoutMs = Math.min(config.timeoutMs, SIGN_IN_TIMEOUT_MS);
+        await new MailClient({ ...config, timeoutMs }).verifyImap();
+      },
+      log,
+    );
+
   const server = createServer((req, res) => {
-    void handle(req, res, options, log).catch((error: unknown) => {
+    void handle(req, res, options, oauth, log).catch((error: unknown) => {
       log(`unhandled: ${(error as Error).message}`);
       if (!res.headersSent) sendRpcError(res, 500, "Internal server error");
     });
@@ -282,6 +320,7 @@ async function handle(
   req: IncomingMessage,
   res: ServerResponse,
   options: HttpOptions,
+  oauth: OAuthServer | undefined,
   log: (message: string) => void,
 ): Promise<void> {
   applyCors(req, res);
@@ -291,6 +330,8 @@ async function handle(
     res.writeHead(204).end();
     return;
   }
+
+  if (oauth && (await oauth.handle(req, res, url))) return;
 
   if (url.pathname === "/health") {
     sendJson(res, 200, { status: "ok" });
@@ -317,7 +358,7 @@ async function handle(
         req,
         res,
         "text/plain; charset=utf-8",
-        ["User-agent: *", "Disallow: /mcp", "Disallow: /health", "", `Sitemap: ${origin}/sitemap.xml`, ""].join("\n"),
+        ["User-agent: *", "Disallow: /mcp", "Disallow: /oauth/", "Disallow: /health", "", `Sitemap: ${origin}/sitemap.xml`, ""].join("\n"),
         86400,
       );
       return;
@@ -381,13 +422,26 @@ async function handle(
     return;
   }
 
+  const unauthorized = (message: string, invalidToken = false) => {
+    if (oauth) res.setHeader("WWW-Authenticate", oauth.challenge(req, invalidToken));
+    sendRpcError(res, 401, message);
+  };
+
+  const token = oauth && oauthToken(req);
+  const credentials = token ? await oauth.credentialsFor(token) : undefined;
+  if (token && !credentials) {
+    unauthorized("The access token is invalid or has expired. Sign in again.", true);
+    return;
+  }
+
   let config: Config;
   try {
-    config = configFromRequest(req, options);
+    config = credentials ? configFromCredentials(credentials, options, req) : configFromRequest(req, options);
   } catch (error) {
     const message =
       error instanceof ConfigError ? error.message : `Invalid configuration: ${(error as Error).message}`;
-    sendRpcError(res, error instanceof ConfigError ? 401 : 400, message);
+    if (error instanceof ConfigError) unauthorized(message);
+    else sendRpcError(res, 400, message);
     return;
   }
 

@@ -9,6 +9,8 @@ services:
       MCP_TRANSPORT: http
       PORT: 8080
       HOST: 0.0.0.0
+    volumes:
+      - oauth_data:/data
     expose:
       - "8080"
     networks:
@@ -16,6 +18,9 @@ services:
       assistant_default:
         aliases:
           - mail-mcp-app
+
+volumes:
+  oauth_data:
 
 networks:
   assistant_default:

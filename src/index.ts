@@ -45,6 +45,11 @@ function runHttp(): void {
       ? `restricted to mail hosts: ${options.allowedHosts.join(", ")}`
       : "any public mail host may be targeted; private addresses are refused",
   );
+  log(
+    options.oauth
+      ? `OAuth sign-in enabled, mailboxes stored encrypted in ${options.oauth.dataDir}`
+      : "OAuth sign-in disabled: OAUTH_ENCRYPTION_KEY is not set",
+  );
 }
 
 async function main(): Promise<void> {

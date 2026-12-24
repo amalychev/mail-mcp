@@ -27,6 +27,8 @@ CONTAINER_PORT="${CONTAINER_PORT:-8080}"
 BRANCH="${BRANCH:-main}"
 # Runtime configuration for the server itself (MAIL_ALLOWED_HOSTS, …).
 ENV_FILE="${ENV_FILE:-.env}"
+# Named volume with the mailboxes signed in through OAuth; Compose declares its own.
+DATA_VOLUME="${DATA_VOLUME:-mail-mcp-data}"
 HEALTH_RETRIES="${HEALTH_RETRIES:-30}"
 HEALTH_DELAY="${HEALTH_DELAY:-1}"
 PUBLIC_URL="${PUBLIC_URL:-}"
@@ -114,6 +116,7 @@ else
   run_container() {
     local image="$1"
     local args=(run --detach --name "$CONTAINER" --restart unless-stopped
+                --volume "${DATA_VOLUME}:/data"
                 --publish "${HOST_PORT}:${CONTAINER_PORT}"
                 --env "PORT=${CONTAINER_PORT}" --env "MCP_TRANSPORT=http")
     [ -f "$ENV_FILE" ] && args+=(--env-file "$ENV_FILE")

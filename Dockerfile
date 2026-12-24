@@ -14,6 +14,10 @@ COPY --from=build /app/dist ./dist
 # Served at / by the HTTP transport, together with its icons and preview image.
 COPY landing.html ./landing.html
 COPY assets ./assets
+# Mailboxes signed in through OAuth, encrypted. Mount a volume here to keep them.
+ENV OAUTH_DATA_DIR=/data
+RUN mkdir -p /data && chown node:node /data && chmod 700 /data
+VOLUME /data
 EXPOSE 8080
 USER node
 CMD ["node", "dist/index.js"]

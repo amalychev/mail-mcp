@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { findProvider, providerForAddress, type Provider } from "./providers.js";
 
 /**
@@ -280,10 +281,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 export function connectionKey(config: Config): string {
   const { host, port, user, pass, secure } = config.imap;
   // The password is part of the identity — a changed password must not reuse a
-  // connection authenticated with the old one — but it is never logged.
-  let hash = 0;
-  for (let index = 0; index < pass.length; index++) {
-    hash = (hash * 31 + pass.charCodeAt(index)) | 0;
-  }
+  // connection authenticated with the old one — but it is never logged. The hash
+  // has to be collision-proof: a match hands over an already authenticated mailbox.
+  const hash = createHash("sha256").update(pass).digest("hex");
   return `${host}:${port}:${secure ? "tls" : "plain"}:${user}:${hash}`;
 }

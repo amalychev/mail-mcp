@@ -351,7 +351,7 @@
         {
           "@type": "Question",
           "name": "Does my password pass through your server?",
-          "acceptedAnswer": { "@type": "Answer", "text": "On the hosted endpoint it does: it arrives as a header, opens the connection to your mail server, and is discarded. Nothing is stored — no accounts, no database, nothing on disk. But a mailbox password is not a token scoped to one project, so if that trade is not acceptable, run the same server yourself over stdio and nothing leaves your network." }
+          "acceptedAnswer": { "@type": "Answer", "text": "On the hosted endpoint it does: it opens the connection to your mail server. Sent as a header, it is then discarded and never stored. If you sign in through a claude.ai connector, it is kept encrypted on the server until the connection goes unused for 30 days. A mailbox password is not a token scoped to one project, so if that trade is not acceptable, run the same server yourself over stdio and nothing leaves your network." }
         },
         {
           "@type": "Question",
@@ -449,8 +449,8 @@
       <div class="card">
         <div class="n">02</div>
         <h4>You supply your address and an app password</h4>
-        <p>They travel as two headers with each request. The service holds no accounts and stores
-        nothing between calls.</p>
+        <p>They travel as two headers with each request. Sent this way, nothing is
+        stored between calls. In claude.ai you sign in once on a page instead.</p>
       </div>
       <div class="card">
         <div class="n">03</div>
@@ -470,7 +470,8 @@
     <div class="note warn">
       <b>One thing to weigh first.</b> Unlike an API token scoped to one project, a mailbox
       password opens the whole mailbox — so on the hosted endpoint it passes through this host on
-      every request. Nothing is stored here, and the guard rails in step 3 narrow what can be
+      every request. Sent as headers it is not stored; signing in from claude.ai keeps it here
+      encrypted. The guard rails in step 3 narrow what can be
       done with it, but if that trade is not acceptable to you, the same server runs on your own
       machine in a few commands: see <a href="#selfhost">Running it yourself</a>.
     </div>
@@ -833,7 +834,8 @@
 
     <h3>How your password is handled</h3>
     <ul class="plain">
-      <li><b>It is not stored.</b> Each request carries its own credentials, is served, and is discarded. There are no accounts and no database, and nothing is written to disk. Authenticated connections are held open for a few idle minutes so a burst of requests does not re-authenticate, and that is all.</li>
+      <li><b>Sent as headers, it is not stored.</b> Each request carries its own credentials, is served, and is discarded. Authenticated connections are held open for a few idle minutes so a burst of requests does not re-authenticate, and that is all.</li>
+      <li><b>Signing in from claude.ai does store it.</b> A connector cannot send headers, so the server keeps your address and password encrypted and gives the assistant a token instead. A connection unused for 30 days is deleted.</li>
       <li><b>It is used only to reach your mail server.</b> The service makes no other outbound calls.</li>
       <li><b>It does pass through the host, though.</b> That is the honest cost of a hosted endpoint, and a mailbox password is not a token scoped to one project. If that is unacceptable for you or your organisation, run your own copy — <a href="#selfhost">it is a few commands</a> — and nothing leaves your network.</li>
       <li><b>Revoking is instant.</b> Delete the app-specific password in your provider's settings and the access is gone, with no effect on your account.</li>
@@ -938,9 +940,10 @@
 
     <details>
       <summary>Does my password pass through your server?</summary>
-      <p>On the hosted endpoint, yes — it arrives as a header, is used to open the connection to
-      your mail server, and is discarded. Nothing is stored: no accounts, no database, nothing on
-      disk. But a mailbox password is not a token scoped to one project, so if that trade is not
+      <p>On the hosted endpoint, yes — it is used to open the connection to your mail
+      server. Sent as a header, it is then discarded and never stored. If you sign in through a
+      claude.ai connector, it is kept encrypted on the server until the connection goes unused for
+      30 days. A mailbox password is not a token scoped to one project, so if that trade is not
       acceptable, run the same server yourself. It speaks stdio as well, started by your assistant
       on your own machine, and then nothing leaves your network at all.</p>
     </details>

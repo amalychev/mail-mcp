@@ -147,6 +147,22 @@ export class MailClient {
     });
   }
 
+  /**
+   * Logs in on a connection of its own. Used where the answer decides whether a
+   * password is right, which a pooled connection authenticated earlier cannot say.
+   */
+  async verifyImap(): Promise<void> {
+    const client = this.buildClient();
+    client.on("error", () => undefined);
+    try {
+      await client.connect();
+    } catch (error) {
+      client.close();
+      throw this.imapError(error);
+    }
+    await client.logout().catch(() => client.close());
+  }
+
   private touch(key: string, entry: PooledConnection): void {
     clearTimeout(entry.timer);
     entry.timer = setTimeout(() => {

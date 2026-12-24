@@ -20,6 +20,7 @@
     "dev": "tsc --watch",
     "start": "node dist/index.js",
     "start:http": "MCP_TRANSPORT=http node dist/index.js",
+    "test": "npm run build && node --test test/*.test.mjs",
     "typecheck": "tsc --noEmit",
     "assets": "node scripts/build-assets.mjs",
     "prepare": "npm run build"

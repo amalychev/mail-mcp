@@ -62,9 +62,20 @@ same way; see [Hosted mode](#hosted-mode) for the full header list.
 Keep the file out of version control, or write `"X-Mail-Password": "${MAIL_PASSWORD}"` — Claude
 Code and Cursor substitute environment variables, so the secret stays in your shell.
 
+### claude.ai, Claude Desktop and mobile
+
+These add a server by URL and cannot send headers, so they sign in instead: **Settings →
+Connectors → Add custom connector**, paste `https://mail-mcp.webapace.ink/mcp`, press **Connect**
+and fill in the address, the app password and, for a mailbox without a preset, the two servers.
+Tick *Read only* to let the assistant look but not touch. Leave the OAuth client id and secret
+empty — the client registers itself.
+
+This way the server does keep your mailbox credentials, encrypted; see
+[OAuth sign-in](#oauth-sign-in).
+
 **One thing to weigh.** Unlike a project-scoped API token, a mailbox password opens the whole
-mailbox, and on the hosted endpoint it passes through the host on every request. Nothing is
-stored there, and the guard rails below narrow what can be done with it — but if that trade is
+mailbox, and on the hosted endpoint it passes through the host on every request. With headers
+nothing is stored there, and the guard rails below narrow what can be done with it — but if that trade is
 not acceptable, [run it locally](#running-it-locally); it is a few commands and everything
 behaves identically.
 
@@ -292,12 +303,13 @@ Start the HTTP transport with `MCP_TRANSPORT=http` (or `--http`). It serves:
 |---|---|
 | `GET /` | the landing page (`landing.html`, or `LANDING_PATH`) |
 | `POST /mcp` | the MCP endpoint, stateless — one server instance per request |
+| `/.well-known/oauth-protected-resource`, `/.well-known/oauth-authorization-server`, `/oauth/*` | OAuth sign-in, when enabled |
 | `GET /health` | liveness probe |
 | `GET /robots.txt`, `/sitemap.xml` | generated per request from the `Host` header |
 | `GET /favicon.ico`, `/favicon.svg`, `/apple-touch-icon.png`, `/icon-192.png`, `/icon-512.png`, `/og-image.png`, `/site.webmanifest` | static files from `assets/` (or `ASSETS_PATH`), cached for a week |
 
-Every request carries its own credentials, so one deployment serves many mailboxes without
-holding state:
+Every request carries its own credentials — these headers, or a token from the
+[OAuth sign-in](#oauth-sign-in) — so one deployment serves many mailboxes:
 
 | Header | Maps to |
 |---|---|
@@ -323,10 +335,39 @@ docker build -t mail-mcp .
 docker run -p 8080:8080 -e MAIL_ALLOWED_HOSTS=imap.example.com,smtp.example.com mail-mcp
 ```
 
-**What hosting costs you.** The mailbox password passes through the host on every request. The
-server keeps nothing — no accounts, no database, nothing written to disk, one throwaway server
-instance per request — but a mailbox password is not a scoped token, and no amount of "we store
-nothing" changes that. Run it yourself, or run it locally over stdio, whenever that matters.
+**What hosting costs you.** The mailbox password passes through the host on every request. With
+headers the server keeps nothing; with OAuth it keeps the credentials encrypted, and whoever runs
+the host holds the key. Either way a mailbox password is not a scoped token. Run it yourself, or run it locally over stdio, whenever that matters.
+
+### OAuth sign-in
+
+For clients that only take a URL. It is off until a key is set:
+
+```bash
+openssl rand -hex 32    # goes into .env as OAUTH_ENCRYPTION_KEY
+```
+
+| Variable | Default | Description |
+|---|---|---|
+| `OAUTH_ENCRYPTION_KEY` | — | 32 bytes, hex or base64. Changing it signs everyone out, and connectors have to be added again |
+| `OAUTH_DATA_DIR` | `./data`, `/data` in Docker | Where signed-in mailboxes are kept. Needs a volume to survive a deploy; `docker-compose.yml` and `deploy.sh` set one up |
+| `MCP_PUBLIC_URL` | from the request | Public origin, such as `https://mail-mcp.example.com` |
+| `OAUTH_REDIRECT_URIS` | — | Extra redirect URIs, for clients other than Claude |
+
+The flow is OAuth 2.1 with dynamic client registration and mandatory PKCE (S256). The sign-in page
+checks the credentials with a real IMAP login before issuing anything.
+
+- **On disk:** one file per sign-in, with the credentials under AES-256-GCM and the tokens as
+  hashes only. The key lives in the environment, not in that directory.
+- **Lifetime:** access tokens last an hour, refresh tokens 30 days from the last use and are
+  replaced each time. A sign-in nobody uses is deleted after that.
+- **Redirects:** only Claude's callback and `http://localhost` are accepted by default. Registration
+  is open, so this is what stops a stranger from using the sign-in page to collect mailboxes.
+- **Precedence:** `X-Mail-User` / `X-Mail-Password` win over a token. `MAIL_ALLOWED_*` and
+  `MAIL_READ_ONLY` of the deployment apply to both.
+
+Do not combine it with `MAIL_USER` / `MAIL_PASSWORD` in the server's environment: those answer
+anonymous requests, so no client would ever be asked to sign in.
 
 ### Connection reuse
 
@@ -375,6 +416,7 @@ npm run assets      # headless Chrome does the rasterising; set CHROME=… if it
 npm run build       # compile
 npm run dev         # tsc --watch
 npm run typecheck   # types only
+npm test            # build, then the OAuth flow against a fake IMAP server
 npm run start       # stdio mode
 npm run start:http  # hosted mode on PORT (default 8080)
 ```
@@ -386,6 +428,10 @@ src/
   index.ts          entry point, picks stdio or HTTP
   server.ts         builds a configured MCP server with every tool registered
   http.ts           hosted mode: landing page, stateless /mcp, per-request credentials
+  http-util.ts      request and response helpers
+  oauth.ts          OAuth endpoints: metadata, registration, sign-in, tokens
+  oauth-page.ts     the sign-in page
+  oauth-store.ts    encryption and storage of signed-in mailboxes
   config.ts         configuration from environment or headers
   providers.ts      host presets for the common mail services
   mail-client.ts    IMAP connection pool, folder resolution, bodies, attachments, SMTP
